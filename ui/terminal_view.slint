@@ -421,6 +421,7 @@ export component TerminalView inherits Rectangle {
     callback sftp-copy-to-target(string, string);
     callback sftp-copy-selected-to-target(string);
     callback sftp-view(string);
+    callback sftp-follow-log(string);
     callback sftp-edit(string);
     callback sftp-open-external(string);
     callback sftp-edit-external(string);
@@ -2366,6 +2367,7 @@ export component TerminalView inherits Rectangle {
             copy-to-target(path, target) => { root.sftp-copy-to-target(path, target); }
             copy-selected-to-target(target) => { root.sftp-copy-selected-to-target(target); }
             view(path)          => { root.sftp-view(path); }
+            follow-log(path)    => { root.sftp-follow-log(path); }
             edit(path)          => { root.sftp-edit(path); }
             open-external(path) => { root.sftp-open-external(path); }
             edit-external(path) => { root.sftp-edit-external(path); }

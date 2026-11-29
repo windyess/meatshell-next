@@ -238,6 +238,7 @@ export component SftpPanel inherits Rectangle {
     property <string> menu-target-name;
     property <bool>   menu-target-is-dir;
     property <bool>   menu-target-is-archive;
+    property <bool>   menu-target-is-text;
     property <int>    menu-target-mode;     // permission bits for the chmod dialog
     in-out property <string> panel-mode: "files";
     property <string> tunnel-kind: "local";
@@ -249,6 +250,12 @@ export component SftpPanel inherits Rectangle {
     property <bool> tunnel-save: false;
     property <bool> tunnel-auto-start: true;
     property <string> tunnel-editing-id: "";
+    function kind-is-text(kind: string) -> bool {
+        kind == "text" || kind == "code" || kind == "config" || kind == "html"
+            || kind == "xml" || kind == "csv" || kind == "md" || kind == "toml"
+            || kind == "rs" || kind == "go" || kind == "vue" || kind == "svelte"
+            || kind == "env" || kind == "gitignore" || kind == "ipynb";
+    }
     function clear-tunnel-editor() {
         root.tunnel-editing-id = "";
         root.tunnel-kind = "local";
@@ -300,6 +307,7 @@ export component SftpPanel inherits Rectangle {
     callback copy-to-target(string /* path */, string /* target tab */);
     callback copy-selected-to-target(string /* target tab */);
     callback view(string);          // open read-only in the built-in viewer
+    callback follow-log(string);    // tail -F the file in the terminal
     callback edit(string);          // open writable in the built-in editor
     callback open-external(string);     // open with the OS default app (#81)
     callback edit-external(string);     // open externally + watch/re-upload (#81)
@@ -1109,6 +1117,7 @@ export component SftpPanel inherits Rectangle {
                                 root.selected-row = -1;
                                 root.menu-target = "";
                                 root.menu-target-is-archive = false;
+                                root.menu-target-is-text = false;
                                 root.menu-x = self.absolute-position.x + self.mouse-x - file-area.absolute-position.x;
                                 root.menu-y = self.absolute-position.y + self.mouse-y - file-area.absolute-position.y;
                                 file-menu.show();
@@ -1181,6 +1190,7 @@ export component SftpPanel inherits Rectangle {
                                         root.menu-target-name = entry.name;
                                         root.menu-target-is-dir = entry.is-dir;
                                         root.menu-target-is-archive = !entry.is-dir && entry.icon-kind == "archive";
+                                        root.menu-target-is-text = !entry.is-dir && root.kind-is-text(entry.icon-kind);
                                         root.menu-target-mode = entry.mode;
                                         root.menu-x = self.absolute-position.x + self.mouse-x - file-area.absolute-position.x;
                                         root.menu-y = self.absolute-position.y + self.mouse-y - file-area.absolute-position.y;
@@ -1323,7 +1333,7 @@ export component SftpPanel inherits Rectangle {
                         x: root.menu-x;
                         y: root.menu-y;
                         width: 168px;
-                        height: 18 * 31px + 8px;
+                        height: 19 * 31px + 8px;
                         Rectangle {
                             background: Theme.popup-bg;
                             border-radius: Theme.radius-sm;
@@ -1343,6 +1353,11 @@ export component SftpPanel inherits Rectangle {
                                     label: @tr("View");
                                     enabled: root.menu-target != "" && !root.menu-target-is-dir;
                                     clicked => { root.view(root.menu-target); }
+                                }
+                                SftpMenuItem {
+                                    label: @tr("Follow log");
+                                    enabled: root.menu-target-is-text;
+                                    clicked => { root.follow-log(root.menu-target); }
                                 }
                                 SftpMenuItem {
                                     label: @tr("Edit");

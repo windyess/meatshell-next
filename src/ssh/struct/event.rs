@@ -132,6 +132,17 @@ pub enum SessionEvent {
         edit: bool,
         error: String,
     },
+    /// Live SFTP speed-test sample for the toolbar panel.
+    /// `phase`: 0 upload, 1 download, 2 finished, 3 error, 4 cancelled.
+    SpeedTest {
+        phase: u8,
+        instant: u64,
+        up_avg: u64,
+        down_avg: u64,
+        up_bytes: u64,
+        down_bytes: u64,
+        message: String,
+    },
 }
 
 /// Handle retained by the UI layer to talk to a running session.

@@ -297,6 +297,21 @@ msgstr "Modified"
 msgid "View"
 msgstr "View"
 
+msgid "Follow log"
+msgstr "Follow log"
+
+msgid "Speed test"
+msgstr "Speed test"
+
+msgid "Test the current session"
+msgstr "Test the current session"
+
+msgid "Live"
+msgstr "Live"
+
+msgid "Start test"
+msgstr "Start test"
+
 msgid "Edit"
 msgstr "Edit"
 
@@ -450,8 +465,8 @@ msgstr "-R: server port → target reached from here"
 msgid "-D: local SOCKS5 proxy"
 msgstr "-D: local SOCKS5 proxy"
 
-msgid "meatshell — a lightweight Rust + Slint SSH client by 'lil meatball'"
-msgstr "meatshell — a lightweight Rust + Slint SSH client by 'lil meatball'"
+msgid "by 闻风 - a lightweight Rust + Slint SSH client"
+msgstr "by 闻风 - a lightweight Rust + Slint SSH client"
 
 msgid "A lightweight and efficient Rust + Slint SSH client"
 msgstr "A lightweight and efficient Rust + Slint SSH client"

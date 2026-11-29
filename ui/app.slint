@@ -43,6 +43,7 @@ export struct TransferInfo {
     id: string,
     name: string,
     detail: string,   // "2.3 MB/5.0 MB" | "已完成" | "失败" | "已暂停"
+    speed: string,    // live rate while the transfer is moving, else ""
     percent: float,   // 0.0..1.0
     state: int,       // 0 active / 1 done / 2 error / 3 preparing / 4 cancelled / 5 paused
     is-upload: bool,
@@ -398,6 +399,16 @@ export component AppWindow inherits Window {
 
     // --- Top-right popups --------------------------------------------------
     in-out property <bool> download-open: false;  // download manager popup
+    in-out property <bool> speed-open: false;
+    in-out property <bool> speed-running: false;
+    in-out property <string> speed-tab-id;
+    in-out property <string> speed-phase: "";
+    in-out property <string> speed-live: "—";
+    in-out property <string> speed-up: "—";
+    in-out property <string> speed-down: "—";
+    in-out property <string> speed-detail: "";
+    callback speed-start();
+    callback speed-stop();
     in-out property <bool> settings-open: false;  // settings menu popup
 
     // Immersive custom title bar (#119). Rust sets `custom-titlebar` true on
@@ -1191,6 +1202,7 @@ export component AppWindow inherits Window {
     callback sftp-copy-to-target(string /* tab-id */, string /* remote-path */, string /* target-tab-id */);
     callback sftp-copy-selected-to-target(string /* tab-id */, string /* target-tab-id */);
     callback sftp-view(string /* tab-id */, string /* path */);
+    callback sftp-follow-log(string /* tab-id */, string /* path */);
     callback sftp-edit(string /* tab-id */, string /* path */);
     callback sftp-open-external(string /* tab-id */, string /* path */);
     callback sftp-edit-external(string /* tab-id */, string /* path */);
@@ -2181,6 +2193,7 @@ export component AppWindow inherits Window {
                             root.confirm-delete-open = true;
                         }
                         sftp-view(path) => { root.sftp-view(term.id, path); }
+                        sftp-follow-log(path) => { root.sftp-follow-log(term.id, path); }
                         sftp-edit(path) => { root.sftp-edit(term.id, path); }
                         sftp-open-external(path) => { root.sftp-open-external(term.id, path); }
                         sftp-edit-external(path) => { root.sftp-edit-external(term.id, path); }
@@ -2731,7 +2744,13 @@ export component AppWindow inherits Window {
         icon: "\u{E8B8}";
         tooltip: root.lang-en ? "Settings" : "设置";
         active: root.settings-open;
-        clicked => { root.settings-open = !root.settings-open; root.download-open = false; root.ssh-import-hint = ""; }
+        clicked => {
+            if (root.speed-running) { root.speed-stop(); }
+            root.speed-open = false;
+            root.settings-open = !root.settings-open;
+            root.download-open = false;
+            root.ssh-import-hint = "";
+        }
     }
     IconBtn {
         x: root.width - 64px - root.toolbar-x-off; y: root.toolbar-y;
@@ -2742,7 +2761,12 @@ export component AppWindow inherits Window {
         // corner; the dot was visually loud and broke the icon's silhouette
         // (#breathing-light).
         breathe: root.has-active-transfers;
-        clicked => { root.download-open = !root.download-open; root.settings-open = false; }
+        clicked => {
+            if (root.speed-running) { root.speed-stop(); }
+            root.speed-open = false;
+            root.download-open = !root.download-open;
+            root.settings-open = false;
+        }
     }
     // (Removed) External breathing-dot Rectangle that previously sat on the
     // top-left of the Transfers button. The pulse now lives on the IconBtn's
@@ -2776,6 +2800,22 @@ export component AppWindow inherits Window {
     }
     IconBtn {
         x: root.width - 184px - root.toolbar-x-off; y: root.toolbar-y;
+        icon: "\u{E9E4}";   // Material "speed"
+        active: root.speed-open;
+        tooltip: @tr("Speed test");
+        clicked => {
+            if (root.speed-open) {
+                if (root.speed-running) { root.speed-stop(); }
+                root.speed-open = false;
+            } else {
+                root.settings-open = false;
+                root.download-open = false;
+                root.speed-open = true;
+            }
+        }
+    }
+    IconBtn {
+        x: root.width - 214px - root.toolbar-x-off; y: root.toolbar-y;
         icon: "\u{F10D}";   // Material "push_pin" — always on top (#450)
         icon-color: root.pinned ? Theme.accent : Theme.text-secondary;
         active: root.pinned;
@@ -3242,6 +3282,125 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.speed-open : TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => {
+            if (root.speed-running) { root.speed-stop(); }
+            root.speed-open = false;
+        }
+    }
+    Rectangle {
+        x: parent.width - 360px - root.toolbar-x-off;
+        y: (root.custom-titlebar ? 78px : 40px + root.titlebar-inset) + root.toolbar-y-off;
+        width: 332px;
+        height: 248px;
+        visible: root.speed-open;
+        background: Theme.popup-bg;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000070;
+        TouchArea {}
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                Text {
+                    text: @tr("Speed test");
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 20px; height: 20px;
+                    border-radius: Theme.radius-sm;
+                    background: speed-close.has-hover ? #e81123 : transparent;
+                    animate background { duration: 90ms; }
+                    speed-close := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.speed-running) { root.speed-stop(); }
+                            root.speed-open = false;
+                        }
+                    }
+                    Text {
+                        text: "\u{E5CD}";
+                        font-family: "Material Icons";
+                        color: speed-close.has-hover ? white : Theme.text-secondary;
+                        font-size: Theme.fs-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.speed-phase == "" ? @tr("Test the current session") : root.speed-phase;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-sm;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                Text { text: @tr("Live"); color: Theme.text-muted; font-size: Theme.fs-sm; width: 64px; }
+                Text { text: root.speed-live; color: Theme.text-primary; font-size: Theme.fs-md; font-weight: 600; }
+            }
+            HorizontalLayout {
+                Text { text: @tr("Upload"); color: Theme.text-muted; font-size: Theme.fs-sm; width: 64px; }
+                Text { text: root.speed-up; color: Theme.text-primary; font-size: Theme.fs-sm; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                Text { text: @tr("Download"); color: Theme.text-muted; font-size: Theme.fs-sm; width: 64px; }
+                Text { text: root.speed-down; color: Theme.text-primary; font-size: Theme.fs-sm; vertical-alignment: center; }
+            }
+            Text {
+                text: root.speed-detail;
+                color: Theme.text-muted;
+                font-size: Theme.fs-xs;
+                wrap: word-wrap;
+                height: 32px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Rectangle {
+                    width: 96px; height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: root.speed-running ? Theme.bg-hover : (speed-go.has-hover ? Theme.accent.with-alpha(0.85) : Theme.accent);
+                    speed-go := TouchArea {
+                        mouse-cursor: root.speed-running ? default : pointer;
+                        clicked => { if (!root.speed-running) { root.speed-start(); } }
+                    }
+                    Text {
+                        text: @tr("Start test");
+                        color: white;
+                        font-size: Theme.fs-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    width: 72px; height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: root.speed-running ? (speed-halt.has-hover ? Theme.bg-hover : Theme.bg-elevated) : Theme.bg-hover;
+                    speed-halt := TouchArea {
+                        mouse-cursor: root.speed-running ? pointer : default;
+                        clicked => { if (root.speed-running) { root.speed-stop(); } }
+                    }
+                    Text {
+                        text: @tr("Stop");
+                        color: root.speed-running ? Theme.text-primary : Theme.text-muted;
+                        font-size: Theme.fs-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
     // --- Download manager popup -------------------------------------------
     // Click-outside-to-close: a full-window transparent sensor sitting *under*
     // the popup. Clicking anywhere outside the popup hits this and closes it;
@@ -3437,6 +3596,12 @@ export component AppWindow inherits Window {
                                         font-size: Theme.fs-xs;
                                         horizontal-stretch: 1;
                                         overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    if t.speed != "" : Text {
+                                        text: t.speed;
+                                        color: Theme.accent;
+                                        font-size: Theme.fs-xs;
                                         vertical-alignment: center;
                                     }
                                     Text {
@@ -4792,12 +4957,12 @@ export component AppWindow inherits Window {
         background: #00000080;            // dim backdrop
         dismiss-on-backdrop: true;
 
-        // Landscape card: logo on the left, a short intro + repo link on the right.
+        // Landscape card: logo on the left, a short intro on the right.
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 520px;
-            height: 188px;
+            height: 140px;
             background: Theme.popup-bg;
             border-radius: Theme.radius-lg;
             border-width: 1px;
@@ -4853,7 +5018,7 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                         }
                         Text {
-                            text: "v" + root.app-version;
+                            text: "v" + root.app-version + " - by 闻风";
                             color: Theme.text-muted;
                             font-size: Theme.fs-sm;
                             vertical-alignment: center;
@@ -4861,45 +5026,10 @@ export component AppWindow inherits Window {
                     }
 
                     Text {
-                        text: @tr("meatshell — a lightweight Rust + Slint SSH client by 'lil meatball'");
+                        text: @tr("by 闻风 - a lightweight Rust + Slint SSH client");
                         color: Theme.text-secondary;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
-                    }
-
-                    // Clickable open-source link → opens the GitHub page.
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 6px;
-                        Text {
-                            text: @tr("Open source");
-                            color: Theme.text-muted;
-                            font-size: Theme.fs-sm;
-                            vertical-alignment: center;
-                        }
-                        Rectangle {
-                            border-radius: Theme.radius-sm;
-                            background: repo-ta.has-hover ? Theme.bg-hover : transparent;
-                            HorizontalLayout {
-                                padding-left: 4px; padding-right: 4px;
-                                Text {
-                                    text: "github.com/yituorou/meatshell";
-                                    color: Theme.accent;
-                                    font-size: Theme.fs-sm;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            repo-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-repo(); }
-                            }
-                        }
-                    }
-
-                    Text {
-                        text: "MIT / Apache-2.0";
-                        color: Theme.text-muted;
-                        font-size: Theme.fs-xs;
                     }
                 }
             }

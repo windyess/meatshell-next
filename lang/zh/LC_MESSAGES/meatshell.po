@@ -297,6 +297,21 @@ msgstr "已修改"
 msgid "View"
 msgstr "查看"
 
+msgid "Follow log"
+msgstr "查看实时日志"
+
+msgid "Speed test"
+msgstr "传输测速"
+
+msgid "Test the current session"
+msgstr "测试当前会话"
+
+msgid "Live"
+msgstr "实时"
+
+msgid "Start test"
+msgstr "开始测试"
+
 msgid "Edit"
 msgstr "编辑"
 
@@ -450,8 +465,8 @@ msgstr "-R：服务器端口 → 由本机访问的目标"
 msgid "-D: local SOCKS5 proxy"
 msgstr "-D：本地 SOCKS5 代理"
 
-msgid "meatshell — a lightweight Rust + Slint SSH client by 'lil meatball'"
-msgstr "meatshell — 一个由「一坨肉」开发的轻量 Rust + Slint SSH 客户端"
+msgid "by 闻风 - a lightweight Rust + Slint SSH client"
+msgstr "by-闻风 - 轻量 Rust + Slint SSH 客户端"
 
 msgid "A lightweight and efficient Rust + Slint SSH client"
 msgstr "一个轻量、高效的 Rust + Slint SSH 客户端"

@@ -110,6 +110,63 @@ pub(super) fn wire_sftp_callbacks(
     handles: Rc<RefCell<HashMap<String, SessionHandle>>>,
     core: Rc<AppCore>,
 ) {
+    {
+        let sftp_handles = sftp_handles.clone();
+        let weak = window.as_weak();
+        window.on_speed_start(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let tab = win.get_active_tab_id().to_string();
+            let fail = |detail: &str| {
+                win.set_speed_running(false);
+                win.set_speed_phase(t("失败", "Failed").into());
+                win.set_speed_live("—".into());
+                win.set_speed_detail(detail.into());
+            };
+            if tab.is_empty() || tab == "welcome" {
+                fail(&t(
+                    "请先打开一个会话",
+                    "Open a session first.",
+                ));
+                return;
+            }
+            let Ok(handles) = sftp_handles.lock() else {
+                return;
+            };
+            let Some(handle) = handles.get(&tab) else {
+                fail(&t(
+                    "当前会话没有可用的 SFTP 连接",
+                    "This session has no SFTP connection.",
+                ));
+                return;
+            };
+            win.set_speed_tab_id(tab.into());
+            win.set_speed_running(true);
+            win.set_speed_phase(t("准备中", "Preparing").into());
+            win.set_speed_live("—".into());
+            win.set_speed_up("—".into());
+            win.set_speed_down("—".into());
+            win.set_speed_detail(t(
+                "上传和下载各测最多 10 秒，结束后删除临时文件。",
+                "Upload and download each run for up to 10 seconds. The temporary file is deleted afterwards.",
+            ).into());
+            handle.speed_test();
+        });
+    }
+    {
+        let sftp_handles = sftp_handles.clone();
+        let weak = window.as_weak();
+        window.on_speed_stop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let tab = win.get_speed_tab_id().to_string();
+            if let Ok(handles) = sftp_handles.lock() {
+                if let Some(handle) = handles.get(&tab) {
+                    handle.cancel_speed_test();
+                    return;
+                }
+            }
+            win.set_speed_running(false);
+        });
+    }
     // Navigate to a remote path (or ".." to go up one level).
     {
         let sftp_handles = sftp_handles.clone();
@@ -1045,6 +1102,20 @@ pub(super) fn wire_sftp_callbacks(
                 return;
             }
             let cmd = format!("cd {}", posix_shell_quote(path));
+            let (_history, bytes) = encode_command_bar_input(&cmd);
+            if let Some(handle) = handles.borrow().get(tab_id.as_str()) {
+                handle.send_raw(bytes);
+            }
+        });
+    }
+    {
+        let handles = handles.clone();
+        window.on_sftp_follow_log(move |tab_id: SharedString, path: SharedString| {
+            let path = path.trim();
+            if path.is_empty() {
+                return;
+            }
+            let cmd = build_follow_log_command(path);
             let (_history, bytes) = encode_command_bar_input(&cmd);
             if let Some(handle) = handles.borrow().get(tab_id.as_str()) {
                 handle.send_raw(bytes);

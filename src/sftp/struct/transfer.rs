@@ -84,6 +84,10 @@ pub enum SftpCommand {
     ReadText { remote: String, edit: bool },
     /// Overwrite a remote file with text from the built-in editor (#70).
     WriteText { remote: String, content: String },
+    /// Measure SFTP upload then download throughput on this connection.
+    SpeedTest,
+    /// Ask a running speed test to stop and delete its temporary file.
+    CancelSpeedTest,
     /// Gracefully shut down the SFTP worker.
     Close,
 }

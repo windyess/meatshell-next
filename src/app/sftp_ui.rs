@@ -408,23 +408,21 @@ pub(super) fn try_patch_sftp_owners(
         if em.row_count() != entries.len() {
             return false;
         }
-        let by_path: HashMap<&str, (&str, &str)> = entries
+        let by_path: HashMap<&str, &crate::ssh::RemoteEntry> = entries
             .iter()
-            .map(|e| {
-                (
-                    e.full_path.as_str(),
-                    (
-                        e.owner.as_deref().unwrap_or(""),
-                        e.group.as_deref().unwrap_or(""),
-                    ),
-                )
-            })
+            .map(|e| (e.full_path.as_str(), e))
             .collect();
         for ei in 0..em.row_count() {
             let Some(cur) = em.row_data(ei) else {
                 return false;
             };
-            if !by_path.contains_key(cur.full_path.as_str()) {
+            let Some(incoming) = by_path.get(cur.full_path.as_str()) else {
+                return false;
+            };
+            // Same names are not the same listing. A refresh must rebuild when
+            // size, mtime, or mode changed; otherwise the panel keeps the old
+            // columns until the directory is opened again.
+            if !sftp_row_metadata_matches(&cur, incoming) {
                 return false;
             }
         }
@@ -432,9 +430,11 @@ pub(super) fn try_patch_sftp_owners(
             let Some(mut cur) = em.row_data(ei) else {
                 continue;
             };
-            let Some(&(owner, group)) = by_path.get(cur.full_path.as_str()) else {
+            let Some(incoming) = by_path.get(cur.full_path.as_str()) else {
                 continue;
             };
+            let owner = incoming.owner.as_deref().unwrap_or("");
+            let group = incoming.group.as_deref().unwrap_or("");
             if cur.owner.as_str() == owner && cur.group.as_str() == group {
                 continue;
             }
@@ -498,6 +498,19 @@ pub(super) fn clear_sftp_selection(terminals: &VecModel<TerminalState>, tab_id: 
 
 pub(super) fn posix_shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `tail -F` follows the file by name, so a rotated log is picked up again.
+/// `-n 200` shows the recent lines before waiting for new ones.
+pub(super) fn build_follow_log_command(path: &str) -> String {
+    format!("tail -n 200 -F -- {}", posix_shell_quote(path))
+}
+
+fn sftp_row_metadata_matches(cur: &SftpEntry, incoming: &crate::ssh::RemoteEntry) -> bool {
+    cur.is_dir == incoming.is_dir
+        && cur.modified_ts == incoming.modified as i32
+        && cur.size.as_str() == format_size(incoming.size)
+        && cur.permissions.as_str() == crate::ssh::format_permissions(incoming.permissions_mode)
 }
 
 fn file_name(path: &str) -> &str {
@@ -841,5 +854,55 @@ while [ -e \"$out\" ]; do n=$((n+1)); out=\"$base-$n.zip\"; done && zip -rq \"$o
         );
         assert!(build_remote_extract_command("/home/gtgpu/disk.iso", "/home/gtgpu").is_none());
         assert!(build_remote_extract_command("/opt/a.tar.gz", "/home/gtgpu").is_none());
+    }
+
+    #[test]
+    fn follow_log_quotes_the_path() {
+        assert_eq!(
+            build_follow_log_command("/data/tools/a b.txt"),
+            "tail -n 200 -F -- '/data/tools/a b.txt'"
+        );
+    }
+
+    #[test]
+    fn same_names_with_a_new_size_are_not_an_owner_patch() {
+        let mode = 0o100644;
+        let shown = SftpEntry {
+            name: "a.txt".into(),
+            full_path: "/logs/a.txt".into(),
+            is_dir: false,
+            is_link: false,
+            size: format_size(100).into(),
+            size_bytes: 100.0,
+            modified: String::new().into(),
+            modified_ts: 1_700_000_000,
+            mode: 0o644,
+            file_type: "file".into(),
+            permissions: crate::ssh::format_permissions(mode).into(),
+            permissions_mode: mode as i32,
+            owner: "gtgpu".into(),
+            group: "gtgpu".into(),
+            selected: false,
+            icon_kind: "text".into(),
+        };
+        let same = crate::ssh::RemoteEntry {
+            name: "a.txt".into(),
+            full_path: "/logs/a.txt".into(),
+            is_dir: false,
+            size: 100,
+            modified: 1_700_000_000,
+            mode: 0o644,
+            permissions_mode: mode,
+            uid: None,
+            gid: None,
+            owner: None,
+            group: None,
+            file_type: "file".into(),
+        };
+        assert!(sftp_row_metadata_matches(&shown, &same));
+        let mut grown = same.clone();
+        grown.size = 18_300_000;
+        grown.modified = 1_700_000_100;
+        assert!(!sftp_row_metadata_matches(&shown, &grown));
     }
 }

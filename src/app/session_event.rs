@@ -350,6 +350,14 @@ pub(super) fn apply_session_event_to_window(
             state,
             msg,
         } => {
+            let speed = if state == 0 {
+                live_transfer_speed(&id, transferred)
+                    .map(|rate| format_bytes_per_sec(rate))
+                    .unwrap_or_default()
+            } else {
+                forget_transfer_speed(&id);
+                String::new()
+            };
             let detail = match state {
                 // On error, show the actual message when we have one.
                 2 => {
@@ -385,6 +393,7 @@ pub(super) fn apply_session_event_to_window(
                 id: id.clone().into(),
                 name: name.into(),
                 detail: detail.into(),
+                speed: speed.into(),
                 percent,
                 state: state as i32,
                 is_upload,
@@ -466,6 +475,50 @@ pub(super) fn apply_session_event_to_window(
         } => {
             enqueue_mfa_prompt(win, window_id, session_id, host, prompt, echo, responder);
         }
+        SessionEvent::SpeedTest {
+            phase,
+            instant,
+            up_avg,
+            down_avg,
+            up_bytes,
+            down_bytes,
+            message,
+        } => {
+            if win.get_speed_tab_id().as_str() != tab_id {
+                return;
+            }
+            let rate = |bytes: u64, avg: u64| -> SharedString {
+                if bytes == 0 {
+                    "—".into()
+                } else {
+                    format!(
+                        "{} · {}",
+                        format_bytes_per_sec(avg),
+                        format_size(bytes)
+                    )
+                    .into()
+                }
+            };
+            let phase_text = match phase {
+                0 => t("正在上传", "Uploading"),
+                1 => t("正在下载", "Downloading"),
+                2 => t("完成", "Finished"),
+                4 => t("已停止", "Stopped"),
+                _ => t("失败", "Failed"),
+            };
+            win.set_speed_phase(phase_text.into());
+            win.set_speed_live(if phase <= 1 {
+                format_bytes_per_sec(instant).into()
+            } else {
+                "—".into()
+            });
+            win.set_speed_up(rate(up_bytes, up_avg));
+            win.set_speed_down(rate(down_bytes, down_avg));
+            if !message.is_empty() {
+                win.set_speed_detail(message.into());
+            }
+            win.set_speed_running(phase <= 1);
+        }
         SessionEvent::CommandRan(cmd) => {
             // A command typed directly in the terminal, captured via the shell
             // hook (#113). Record it in the same command-box history, reusing the
@@ -481,6 +534,81 @@ pub(super) fn apply_session_event_to_window(
                 }
             });
         }
+    }
+}
+
+thread_local! {
+    /// Last byte count and time for each active transfer, so the list can show
+    /// a live rate. Touched only on the Slint event-loop thread.
+    static TRANSFER_SAMPLES: RefCell<HashMap<String, TransferSample>> =
+        RefCell::new(HashMap::new());
+}
+
+struct TransferSample {
+    bytes: u64,
+    at: std::time::Instant,
+    speed: u64,
+}
+
+fn live_transfer_speed(id: &str, transferred: u64) -> Option<u64> {
+    TRANSFER_SAMPLES.with(|samples| {
+        let mut samples = samples.borrow_mut();
+        let now = std::time::Instant::now();
+        let prev = samples
+            .get(id)
+            .map(|sample| (sample.bytes, sample.at, sample.speed));
+        let Some((prev_bytes, prev_at, prev_speed)) = prev else {
+            samples.insert(
+                id.to_string(),
+                TransferSample {
+                    bytes: transferred,
+                    at: now,
+                    speed: 0,
+                },
+            );
+            return None;
+        };
+        if transferred < prev_bytes {
+            samples.insert(
+                id.to_string(),
+                TransferSample {
+                    bytes: transferred,
+                    at: now,
+                    speed: 0,
+                },
+            );
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(prev_at);
+        if elapsed < std::time::Duration::from_millis(80) {
+            return (prev_speed > 0).then_some(prev_speed);
+        }
+        let instant = ((transferred - prev_bytes) as u128 * 1000
+            / elapsed.as_millis().max(1)) as u64;
+        let speed = smooth_transfer_speed(prev_speed, instant);
+        samples.insert(
+            id.to_string(),
+            TransferSample {
+                bytes: transferred,
+                at: now,
+                speed,
+            },
+        );
+        Some(speed)
+    })
+}
+
+fn forget_transfer_speed(id: &str) {
+    TRANSFER_SAMPLES.with(|samples| {
+        samples.borrow_mut().remove(id);
+    });
+}
+
+fn smooth_transfer_speed(previous: u64, instant: u64) -> u64 {
+    if previous == 0 {
+        instant
+    } else {
+        previous.saturating_mul(3).saturating_add(instant) / 4
     }
 }
 
@@ -502,4 +630,15 @@ thread_local! {
     /// host:port → decision, remembered for this run so a duplicate prompt
     /// (second connection to the same host) is answered without a new dialog.
     pub(super) static HOSTKEY_DECIDED: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::smooth_transfer_speed;
+
+    #[test]
+    fn live_speed_follows_the_latest_sample() {
+        assert_eq!(smooth_transfer_speed(0, 4_000_000), 4_000_000);
+        assert_eq!(smooth_transfer_speed(4_000_000, 8_000_000), 5_000_000);
+    }
 }

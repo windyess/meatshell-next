@@ -169,6 +169,12 @@ impl SftpHandle {
     pub fn touch(&self, path: String) {
         let _ = self.commands.send(SftpCommand::TouchFile(path));
     }
+    pub fn speed_test(&self) {
+        let _ = self.commands.send(SftpCommand::SpeedTest);
+    }
+    pub fn cancel_speed_test(&self) {
+        let _ = self.commands.send(SftpCommand::CancelSpeedTest);
+    }
     pub fn read_text(&self, remote: String, edit: bool) {
         let _ = self.commands.send(SftpCommand::ReadText { remote, edit });
     }
@@ -667,6 +673,8 @@ async fn run_sftp(
     // Bumped on every ListDir accepted; in-flight results with an older gen are
     // dropped so a slow open cannot paint after the user already moved on.
     let mut list_gen: u64 = 0;
+    let speed_cancel = Arc::new(AtomicBool::new(false));
+    let speed_busy = Arc::new(AtomicBool::new(false));
 
     // --- Command loop -------------------------------------------------------
     loop {
@@ -1717,6 +1725,24 @@ async fn run_sftp(
                     error,
                 });
             }
+            SftpCommand::SpeedTest => {
+                if speed_busy.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                speed_cancel.store(false, Ordering::Release);
+                let handle = handle.clone();
+                let events = events.clone();
+                let home = home.clone();
+                let cancel = speed_cancel.clone();
+                let busy = speed_busy.clone();
+                transfers.spawn(async move {
+                    run_speed_test(&handle, &home, &events, &cancel).await;
+                    busy.store(false, Ordering::Release);
+                });
+            }
+            SftpCommand::CancelSpeedTest => {
+                speed_cancel.store(true, Ordering::Release);
+            }
             SftpCommand::WriteText { remote, content } => {
                 let name = base_name(&remote);
                 match write_text_file(&sftp, &remote, &content).await {
@@ -2695,6 +2721,354 @@ async fn resolve_owner_names(
     OwnerLookup::Parsed { owners, groups }
 }
 
+const SPEED_CHUNK: usize = 32 * 1024;
+const SPEED_INFLIGHT: usize = 32;
+const SPEED_BYTES_CAP: u64 = 256 * 1024 * 1024;
+const SPEED_PHASE: Duration = Duration::from_secs(10);
+
+fn bytes_per_sec(bytes: u64, elapsed: Duration) -> u64 {
+    let ms = elapsed.as_millis().max(1);
+    ((bytes as u128) * 1000 / ms) as u64
+}
+
+fn speed_block(seed: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; SPEED_CHUNK];
+    let mut x = seed | 1;
+    for byte in &mut buf {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        *byte = (x >> 24) as u8;
+    }
+    buf
+}
+
+fn emit_speed(
+    events: &UnboundedSender<SessionEvent>,
+    phase: u8,
+    instant: u64,
+    up_avg: u64,
+    down_avg: u64,
+    up_bytes: u64,
+    down_bytes: u64,
+    message: &str,
+) {
+    let _ = events.send(SessionEvent::SpeedTest {
+        phase,
+        instant,
+        up_avg,
+        down_avg,
+        up_bytes,
+        down_bytes,
+        message: message.to_string(),
+    });
+}
+
+/// Upload incompressible data, read it back, then delete the remote file.
+/// Each direction stops after 10 seconds or 256 MiB, whichever comes first.
+async fn run_speed_test(
+    handle: &client::Handle<SftpClientHandler>,
+    home: &str,
+    events: &UnboundedSender<SessionEvent>,
+    cancel: &AtomicBool,
+) {
+    let channel = match handle.channel_open_session().await {
+        Ok(channel) => channel,
+        Err(e) => {
+            emit_speed(events, 3, 0, 0, 0, 0, 0, &format!("{e:#}"));
+            return;
+        }
+    };
+    if let Err(e) = channel.request_subsystem(true, "sftp").await {
+        emit_speed(events, 3, 0, 0, 0, 0, 0, &format!("{e:#}"));
+        return;
+    }
+    let raw = Arc::new(RawSftpSession::new(channel.into_stream()));
+    if let Err(e) = raw.init().await {
+        emit_speed(events, 3, 0, 0, 0, 0, 0, &format!("{e:#}"));
+        return;
+    }
+
+    let id = Uuid::new_v4();
+    let primary = format!("/tmp/.meatshell-speedtest-{id}");
+    let fallback = format!(
+        "{}/.meatshell-speedtest-{id}",
+        home.trim_end_matches('/')
+    );
+    let opened = match open_speed_target(&raw, &primary).await {
+        Ok(handle) => Some((primary, handle)),
+        Err(_) => match open_speed_target(&raw, &fallback).await {
+            Ok(handle) => Some((fallback, handle)),
+            Err(e) => {
+                emit_speed(events, 3, 0, 0, 0, 0, 0, &format!("{e:#}"));
+                None
+            }
+        },
+    };
+    let Some((remote, write_handle)) = opened else {
+        return;
+    };
+
+    let upload = pump_speed_write(&raw, &write_handle, events, cancel).await;
+    let _ = raw.close(write_handle).await;
+    let (up_bytes, up_avg, upload_stop) = match upload {
+        Ok(stats) => stats,
+        Err(e) => {
+            let _ = raw.remove(&remote).await;
+            emit_speed(events, 3, 0, 0, 0, 0, 0, &format!("{e:#}"));
+            return;
+        }
+    };
+    if upload_stop {
+        let _ = raw.remove(&remote).await;
+        emit_speed(
+            events,
+            4,
+            0,
+            up_avg,
+            0,
+            up_bytes,
+            0,
+            &t("已停止，临时文件已删除", "Stopped. The temporary file was deleted."),
+        );
+        return;
+    }
+    if up_bytes == 0 {
+        let _ = raw.remove(&remote).await;
+        emit_speed(
+            events,
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &t("没有写入任何数据", "No data was written."),
+        );
+        return;
+    }
+
+    let read_handle = match raw
+        .open(&remote, OpenFlags::READ, FileAttributes::default())
+        .await
+    {
+        Ok(opened) => opened.handle,
+        Err(e) => {
+            let _ = raw.remove(&remote).await;
+            emit_speed(events, 3, 0, up_avg, 0, up_bytes, 0, &format!("{e:#}"));
+            return;
+        }
+    };
+    let download = pump_speed_read(&raw, &read_handle, up_bytes, up_avg, events, cancel).await;
+    let _ = raw.close(read_handle).await;
+    let _ = raw.remove(&remote).await;
+    match download {
+        Ok((down_bytes, down_avg, true)) => emit_speed(
+            events,
+            4,
+            0,
+            up_avg,
+            down_avg,
+            up_bytes,
+            down_bytes,
+            &t("已停止，临时文件已删除", "Stopped. The temporary file was deleted."),
+        ),
+        Ok((down_bytes, down_avg, false)) => emit_speed(
+            events,
+            2,
+            0,
+            up_avg,
+            down_avg,
+            up_bytes,
+            down_bytes,
+            &t("完成，临时文件已删除", "Finished. The temporary file was deleted."),
+        ),
+        Err(e) => emit_speed(
+            events,
+            3,
+            0,
+            up_avg,
+            0,
+            up_bytes,
+            0,
+            &format!("{e:#}"),
+        ),
+    }
+}
+
+async fn open_speed_target(raw: &RawSftpSession, path: &str) -> Result<String> {
+    raw.open(
+        path,
+        OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
+        FileAttributes::default(),
+    )
+    .await
+    .map(|opened| opened.handle)
+    .with_context(|| format!("create {path}"))
+}
+
+/// `(bytes, average bytes/sec, cancelled)`.
+async fn pump_speed_write(
+    raw: &Arc<RawSftpSession>,
+    handle: &str,
+    events: &UnboundedSender<SessionEvent>,
+    cancel: &AtomicBool,
+) -> Result<(u64, u64, bool)> {
+    let started = Instant::now();
+    let mut window_at = started;
+    let mut window_bytes = 0u64;
+    let mut done = 0u64;
+    let mut issued = 0u64;
+    let mut seed = 0x51_7EED_u32;
+    let mut cancelled = false;
+    let mut err: Option<anyhow::Error> = None;
+    let mut inflight = FuturesUnordered::new();
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            cancelled = true;
+        }
+        let timed_out = started.elapsed() >= SPEED_PHASE;
+        while !cancelled
+            && err.is_none()
+            && !timed_out
+            && issued < SPEED_BYTES_CAP
+            && inflight.len() < SPEED_INFLIGHT
+        {
+            let off = issued;
+            issued += SPEED_CHUNK as u64;
+            seed = seed.wrapping_add(1);
+            let buf = speed_block(seed);
+            let raw2 = raw.clone();
+            let h = handle.to_string();
+            inflight.push(async move { raw2.write(h, off, buf).await.map(|_| SPEED_CHUNK as u64) });
+        }
+        if inflight.is_empty() {
+            break;
+        }
+        match inflight.next().await {
+            Some(Ok(n)) => {
+                done += n;
+                window_bytes += n;
+                if window_at.elapsed() >= Duration::from_millis(200) {
+                    let instant = bytes_per_sec(window_bytes, window_at.elapsed());
+                    window_at = Instant::now();
+                    window_bytes = 0;
+                    emit_speed(
+                        events,
+                        0,
+                        instant,
+                        bytes_per_sec(done, started.elapsed()),
+                        0,
+                        done,
+                        0,
+                        "",
+                    );
+                }
+            }
+            Some(Err(e)) => err = Some(anyhow!("write remote: {e}")),
+            None => break,
+        }
+        if err.is_some() {
+            break;
+        }
+    }
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok((done, bytes_per_sec(done, started.elapsed()), cancelled))
+}
+
+/// `(bytes, average bytes/sec, cancelled)`.
+async fn pump_speed_read(
+    raw: &Arc<RawSftpSession>,
+    handle: &str,
+    total: u64,
+    up_avg: u64,
+    events: &UnboundedSender<SessionEvent>,
+    cancel: &AtomicBool,
+) -> Result<(u64, u64, bool)> {
+    let started = Instant::now();
+    let mut window_at = started;
+    let mut window_bytes = 0u64;
+    let mut done = 0u64;
+    let mut next_off = 0u64;
+    let mut cancelled = false;
+    let mut err: Option<anyhow::Error> = None;
+    let mut inflight = FuturesUnordered::new();
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            cancelled = true;
+        }
+        let timed_out = started.elapsed() >= SPEED_PHASE;
+        while !cancelled
+            && err.is_none()
+            && !timed_out
+            && next_off < total
+            && inflight.len() < SPEED_INFLIGHT
+        {
+            let off = next_off;
+            let want = ((total - off) as usize).min(SPEED_CHUNK);
+            next_off += want as u64;
+            let raw2 = raw.clone();
+            let h = handle.to_string();
+            inflight.push(async move {
+                let mut got = 0u64;
+                let mut o = off;
+                let end = off + want as u64;
+                while o < end {
+                    match raw2.read(h.clone(), o, (end - o) as u32).await {
+                        Ok(data) => {
+                            if data.data.is_empty() {
+                                break;
+                            }
+                            o += data.data.len() as u64;
+                            got += data.data.len() as u64;
+                        }
+                        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => {
+                            break
+                        }
+                        Err(e) => return Err(anyhow!("read remote: {e}")),
+                    }
+                }
+                Ok::<u64, anyhow::Error>(got)
+            });
+        }
+        if inflight.is_empty() {
+            break;
+        }
+        match inflight.next().await {
+            Some(Ok(n)) => {
+                done += n;
+                window_bytes += n;
+                if window_at.elapsed() >= Duration::from_millis(200) {
+                    let instant = bytes_per_sec(window_bytes, window_at.elapsed());
+                    window_at = Instant::now();
+                    window_bytes = 0;
+                    emit_speed(
+                        events,
+                        1,
+                        instant,
+                        up_avg,
+                        bytes_per_sec(done, started.elapsed()),
+                        total,
+                        done,
+                        "",
+                    );
+                }
+            }
+            Some(Err(e)) => err = Some(e),
+            None => break,
+        }
+        if err.is_some() {
+            break;
+        }
+    }
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok((done, bytes_per_sec(done, started.elapsed()), cancelled))
+}
+
 /// Emit a transfer-progress event.
 fn emit_transfer(
     events: &UnboundedSender<SessionEvent>,
@@ -3583,5 +3957,17 @@ also-bad
         let need = cache.apply(&mut second);
         assert!(need.is_complete());
         assert!(second.iter().all(|e| e.owner.as_deref() == Some("alice")));
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::bytes_per_sec;
+    use std::time::Duration;
+
+    #[test]
+    fn throughput_is_bytes_over_elapsed() {
+        assert_eq!(bytes_per_sec(1_000, Duration::from_millis(500)), 2_000);
+        assert_eq!(bytes_per_sec(8 * 1024 * 1024, Duration::from_secs(2)), 4 * 1024 * 1024);
     }
 }
