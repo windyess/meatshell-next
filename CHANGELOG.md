@@ -5,6 +5,20 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## Unreleased
 
+## [0.7.21] - 2026-11-29
+
+- **目录刷新会更新文件大小、修改时间和权限。** 文件还在原处时，不再只补用户名，也不必退出目录再进来。
+- **Refreshing a directory updates size, modification time and permissions.** A same-name listing no longer patches only the owner. You do not have to leave and reopen the folder.
+
+- **文本文件可在终端查看实时日志。** 右键后执行 `tail -n 200 -F`，先显示最近 200 行，再持续跟随。
+- **Text files can be followed in the terminal.** The context menu runs `tail -n 200 -F`, shows the last 200 lines, then keeps following.
+
+- **可以测试当前会话的上传和下载速度。** 上传、下载各测最多 10 秒，面板显示实时速度和平均速度，结束后删除临时文件。传输列表里正在进行的任务也会显示实时速度。
+- **The current session can be speed-tested.** Upload and download each run for up to 10 seconds. The panel shows the live rate and the average, then deletes the temporary file. Active rows in the transfer list also show a live rate.
+
+- **关于对话框改为闻风署名。** 去掉开源链接和协议两行；版本号后显示 `- by 闻风`。
+- **The about dialog is credited to 闻风.** The repository link and license lines are gone, and the version reads `- by 闻风`.
+
 ## [0.7.20] - 2026-11-17
 
 - **快速连接的分组可以拖动排序。** 系统分组保持置顶；其他分组按放下的位置记住顺序。单击标题仍然展开或收起。
