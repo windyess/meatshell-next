@@ -5,6 +5,11 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## Unreleased
 
+## [0.7.22] - 2026-12-30
+
+- **SFTP 删除改为在终端执行 `rm -rf`。** 文件和文件夹都可以删；勾选多个后可一次删除。确认后命令会出现在当前会话里，随后刷新当前目录。
+- **SFTP delete now runs `rm -rf` in the terminal.** Files and folders can be removed, and a multi-selection can be deleted at once. After confirmation the command runs in the current session, then the folder is refreshed.
+
 ## [0.7.21] - 2026-11-29
 
 - **目录刷新会更新文件大小、修改时间和权限。** 文件还在原处时，不再只补用户名，也不必退出目录再进来。
