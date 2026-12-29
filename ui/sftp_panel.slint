@@ -1417,8 +1417,11 @@ export component SftpPanel inherits Rectangle {
                                 SftpMenuItem {
                                     label: @tr("Delete");
                                     tint: #d86c6c;
-                                    enabled: root.menu-target != "";
-                                    clicked => { root.delete(root.menu-target); }
+                                    enabled: root.menu-target != "" || root.selected-count > 0;
+                                    clicked => {
+                                        if (root.selected-count >= 2) { root.delete-selected(); }
+                                        else { root.delete(root.menu-target); }
+                                    }
                                 }
                                 Rectangle { height: 1px; background: Theme.border-subtle; }
                                 SftpMenuItem {

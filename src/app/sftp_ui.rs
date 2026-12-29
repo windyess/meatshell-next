@@ -654,6 +654,31 @@ while [ -e \"$out\" ]; do n=$((n+1)); out=\"$base-$n.zip\"; done && zip -rq \"$o
     Some(cmd)
 }
 
+/// `rm -rf` for one or more remote files or directories.
+/// `/`, `.` and `..` are refused so a bad path cannot wipe the filesystem.
+pub(super) fn build_remote_delete_command(paths: &[String]) -> Option<String> {
+    let mut cmd = String::from("rm -rf --");
+    let mut count = 0usize;
+    for path in paths {
+        let trimmed = path.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let name = file_name(trimmed);
+        if name == "." || name == ".." {
+            continue;
+        }
+        cmd.push(' ');
+        cmd.push_str(&posix_shell_quote(trimmed));
+        count += 1;
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(cmd)
+    }
+}
+
 /// Remote extract command for one archive in the current directory.
 /// The tool is chosen from the filename. Disk images return `None`.
 pub(super) fn build_remote_extract_command(path: &str, dest_dir: &str) -> Option<String> {
@@ -854,6 +879,19 @@ while [ -e \"$out\" ]; do n=$((n+1)); out=\"$base-$n.zip\"; done && zip -rq \"$o
         );
         assert!(build_remote_extract_command("/home/gtgpu/disk.iso", "/home/gtgpu").is_none());
         assert!(build_remote_extract_command("/opt/a.tar.gz", "/home/gtgpu").is_none());
+    }
+
+    #[test]
+    fn delete_uses_rm_for_files_and_folders() {
+        assert_eq!(
+            build_remote_delete_command(&["/data/a.txt".into(), "/data/logs".into()]).as_deref(),
+            Some("rm -rf -- '/data/a.txt' '/data/logs'")
+        );
+        assert_eq!(
+            build_remote_delete_command(&["/data/a b".into()]).as_deref(),
+            Some("rm -rf -- '/data/a b'")
+        );
+        assert!(build_remote_delete_command(&["/".into(), "".into(), "/tmp/..".into()]).is_none());
     }
 
     #[test]

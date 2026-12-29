@@ -43,6 +43,41 @@ fn choose_download_conflict(
     }
 }
 
+/// Send `rm -rf` to the session shell, then refresh the parent folder.
+/// A second refresh covers a delete that is still running after the first one.
+fn send_remote_delete(
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    sftp_handles: &SftpHandles,
+    tab_id: &str,
+    paths: &[String],
+) {
+    let Some(cmd) = build_remote_delete_command(paths) else {
+        return;
+    };
+    let refresh = paths
+        .iter()
+        .map(|path| path.trim().trim_end_matches('/'))
+        .find(|path| !path.is_empty())
+        .map(parent_path)
+        .unwrap_or_else(|| "/".to_string());
+    let (_history, bytes) = encode_command_bar_input(&cmd);
+    if let Some(handle) = handles.borrow().get(tab_id) {
+        handle.send_raw(bytes);
+    }
+    for delay_ms in [1200_u64, 3500] {
+        let sftp_handles = sftp_handles.clone();
+        let tab = tab_id.to_string();
+        let refresh = refresh.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(delay_ms), move || {
+            if let Ok(guard) = sftp_handles.lock() {
+                if let Some(h) = guard.get(&tab) {
+                    h.refresh_dir(refresh.clone());
+                }
+            }
+        });
+    }
+}
+
 fn publish_sftp_clipboard_count(core: &AppCore) {
     let n = core.sftp_clipboard.borrow().len() as i32;
     for state in core.window_states.borrow().values() {
@@ -501,17 +536,14 @@ pub(super) fn wire_sftp_callbacks(
         });
     }
 
-    // Context menu → 删除 a remote file. The irreversible-delete confirmation
-    // (#28) is handled by the in-app ConfirmDialog in the UI layer, so by the
-    // time this fires the user has already confirmed.
+    // Context menu → delete a remote file or folder with the remote `rm`.
+    // The irreversible-delete confirmation (#28) is handled by the in-app
+    // ConfirmDialog, so by the time this fires the user has already confirmed.
     {
+        let handles = handles.clone();
         let sftp_handles = sftp_handles.clone();
         window.on_sftp_delete(move |tab_id: SharedString, path: SharedString| {
-            if let Ok(handles) = sftp_handles.lock() {
-                if let Some(h) = handles.get(tab_id.as_str()) {
-                    h.delete(path.to_string());
-                }
-            }
+            send_remote_delete(&handles, &sftp_handles, tab_id.as_str(), &[path.to_string()]);
         });
     }
 
@@ -732,6 +764,7 @@ pub(super) fn wire_sftp_callbacks(
     }
     // SFTP multi-select: delete all checked entries (confirmed in the UI) (#100).
     {
+        let handles = handles.clone();
         let sftp_handles = sftp_handles.clone();
         let weak = window.as_weak();
         window.on_sftp_delete_selected(move |tab_id: SharedString| {
@@ -744,13 +777,7 @@ pub(super) fn wire_sftp_callbacks(
             if paths.is_empty() {
                 return;
             }
-            if let Ok(handles) = sftp_handles.lock() {
-                if let Some(h) = handles.get(tab_id.as_str()) {
-                    for p in &paths {
-                        h.delete(p.clone());
-                    }
-                }
-            }
+            send_remote_delete(&handles, &sftp_handles, tab_id.as_str(), &paths);
             clear_sftp_selection(tm, tab_id.as_str());
         });
     }
